@@ -21,6 +21,62 @@ synsaveinstance(Options)
 Or shortly USSI, a project aimed at resurrecting saveinstance function from Synapse X.<br />
 Reason: Many tools fail miserably at providing good user experience when it comes to tinkering with saving instances.
 
+# Offline Decompiler
+
+`Tools/Decompiler` turns dumped Luau bytecode into readable source on your PC, with no decompiler service needed. It needs Python 3.13 or later and nothing else.
+
+**1. Dump the bytecode in game.** Run this in your executor. It writes one `.luauc` file per client script to `workspace/BytecodeDump/`.
+
+```lua
+local folder = "BytecodeDump"
+makefolder(folder)
+writefile(folder .. "/_progress.txt", "")
+
+local skip = { CoreGui = true, CorePackages = true, CoreScripts = true }
+local seen, n, dup, fail, i = {}, 0, 0, 0, 0
+
+for _, s in ipairs(game:GetDescendants()) do
+	local root = s:FindFirstAncestorWhichIsA("ServiceProvider") and s:GetFullName():match("^[^%.]+")
+	if not skip[root] and (s:IsA("LocalScript") or s:IsA("ModuleScript") or (s:IsA("Script") and s.RunContext == Enum.RunContext.Client)) then
+		i += 1
+		if i % 20 == 0 then task.wait() end
+		local full = s:GetFullName()
+		appendfile(folder .. "/_progress.txt", full .. "\n")
+		local ok, bc = pcall(getscriptbytecode, s)
+		if ok and bc and bc ~= "" then
+			if seen[bc] then
+				dup += 1
+			else
+				seen[bc] = true
+				n += 1
+				writefile(("%s/%04d_%s.luauc"):format(folder, n, full:gsub("[^%w%._%-]", "_"):sub(1, 150)), bc)
+			end
+		else
+			fail += 1
+		end
+	end
+end
+print(("[BytecodeDump] unique=%d duplicates=%d failed=%d"):format(n, dup, fail))
+```
+
+If the game crashes during the dump, the last line of `_progress.txt` names the script that caused it. Skip that script and run the dump again.
+
+**2. Decompile on your PC.** Copy the `BytecodeDump` folder next to this repo, then run:
+
+```
+python Tools/Decompiler/cli.py BytecodeDump
+```
+
+The output goes to `BytecodeDump_decompiled/`, with one `.luau` file per script and a `_summary.txt`. A run over about 2400 scripts takes about 25 seconds. More options:
+
+- `-o <folder>`: choose the output folder
+- `--only "*Controller*"`: decompile only the scripts whose names match
+- `--disasm`: also write the readable bytecode next to each script
+
+You can also pass a single `.luauc` file, a base64 file, or a `decompile_requests.txt` log of decompile requests.
+
+See [Tools/Decompiler/README.md](Tools/Decompiler/README.md) for what the output means, how to run the tests, and the known limits. Both `BytecodeDump/` and `*_decompiled/` are gitignored, so game code stays out of the repo.
+
 # Documentation
 
 [Documentation]
