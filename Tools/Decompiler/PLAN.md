@@ -37,7 +37,7 @@
 **Files:**
 - Create: `Tools/Decompiler/opcodes.py`
 - Create: `Tools/Decompiler/reader.py`
-- Create: `Tools/Decompiler/testutil.py` (test helpers shared by later tasks)
+- Create: `Tools/Decompiler/harness.py` (test helpers shared by later tasks)
 - Test: `Tools/Decompiler/reader_test.py`
 
 **Interfaces:**
@@ -54,7 +54,7 @@
   - `Module(version, typesversion, strings: list[bytes], userdata: list[tuple[int, bytes]], protos: list[Proto], main: int, trailer: bytes, encoded: bool)`.
   - `class FormatError(Exception)`.
   - `read_module(data: bytes, encoded: bool | None = None) -> Module`.
-- Produces in `testutil.py`:
+- Produces in `harness.py`:
   - `BIN: Path`. `CORPUS: Path` (the repo's `BytecodeDump/`).
   - `compile_luau(src: str, O: int = 1, g: int = 1) -> bytes`. Runs `luau-compile --binary -O{O} -g{g}` on a temporary file. When the tool is missing, it raises `unittest.SkipTest`.
   - `compile_text(src: str, O=1, g=1) -> str`. Same, but with `--text`.
@@ -126,7 +126,7 @@ def test_corpus_frames(self):
 ```
 
 - [ ] **Step 2: Run the tests and check that they fail.** Run `python -m unittest discover -s Tools/Decompiler -p "reader_test.py"`. Expected: `ModuleNotFoundError: No module named 'reader'`.
-- [ ] **Step 3: Implement `opcodes.py`, `testutil.py` and `reader.py`** to match the interfaces and format facts above.
+- [ ] **Step 3: Implement `opcodes.py`, `harness.py` and `reader.py`** to match the interfaces and format facts above.
 - [ ] **Step 4: Run the tests and check that they pass.** Same command. Expected: `OK`, and `test_corpus_frames` checks 2396 files. If any proto in the corpus fails, print its file name and the constant tag or offset. The usual fix is a constant tag that is still missing. Add it in the same way as tags 5 and 8.
 - [ ] **Step 5: Commit.** `git add Tools/Decompiler/{opcodes,reader,testutil,reader_test}.py`, then `git commit -m "feat(decompiler): bytecode reader and opcode table"`.
 
