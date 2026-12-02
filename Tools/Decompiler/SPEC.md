@@ -35,7 +35,9 @@ Folder: `Tools/Decompiler/`. Python 3.13 with the standard library only. There i
 | `cfg.py` | Splits code into basic blocks and builds the CFG. Computes dominators and post-dominators. | `CFG` |
 | `lift.py` | Turns register operations into expression and statement IR, and inlines temporary registers. | IR |
 | `structure.py` | Rebuilds loops, if/elseif/else, break/continue and short-circuit logic. Uses labelled `goto` blocks as the fallback. | AST |
+| `nodes.py` | Defines the AST node dataclasses. It is not named `ast.py`, so it does not shadow the stdlib module. | node types |
 | `emit.py` | Prints the AST as Luau, with correct precedence, string escaping and local names. | `.luau` text |
+| `decompile.py` | Runs reader output through cfg, lift, structure and emit for each proto, keeps failures inside one proto, and counts stats. | text and `Stats` |
 | `cli.py` | Reads the input, runs the pipeline for each file, writes the output and the summary. | files |
 
 Pipeline: bytes, then `Module`, then for each proto `Insn[]`, then `CFG`, then IR, then AST, then text.
@@ -81,8 +83,8 @@ python Tools/Decompiler/cli.py <input> [-o <outdir>] [--disasm] [--only <glob>]
 
 1. **Reader test:** every corpus file parses. Each proto uses exactly its size prefix, and the trailer is 0 or 24 bytes. If the corpus is missing, this test is skipped.
 2. **Disassembly test:** for each fixture, the decoded opcodes and operands match `luau-compile --text`.
-3. **Construct fixtures:** small `.luau` snippets, one per construct (nested if/elseif, all loop kinds, break/continue, `a and b or c`, closures with upvalues, table constructors, method calls, varargs). Each is compiled with `luau-compile --binary` at `-O1 -g1` and at `-O2 -g0`. The decompiled output must match the expected `.luau` file.
-4. **Round trip:** decompiled output must compile with `luau-compile`. For fixtures, recompiling must give the same sequence of calls and the same loop and branch shape as the original.
+3. **Construct fixtures:** small `.luau` snippets, one per construct (nested if/elseif, all loop kinds, break/continue, `a and b or c`, closures with upvalues, table constructors, method calls, varargs). They show their behavior only through `print`. While the tests run, each fixture is compiled with `luau-compile --binary` at `-O1 -g1` and at `-O2 -g0`. No compiled binaries are checked in.
+4. **Round trip:** the decompiled output must compile with `luau-compile`. When it is run with `luau`, it must print the same output as the original fixture. The fixtures must not use the goto fallback. This behavior check replaces golden text files, because exact text is fragile and does not prove that the output is correct.
 5. **Corpus smoke run:** a full run over `BytecodeDump/`. Targets: `failed 0`, goto fallback in less than 0.5% of functions, and 20 random outputs checked by hand for readability.
 
 ## Out of scope for Phase A
