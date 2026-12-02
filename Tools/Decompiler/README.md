@@ -19,7 +19,7 @@ By default the output goes to `<input>_decompiled/`, with one `.luau` file per i
 
 ```
 files 2396  ok 2395  partial 0  failed 1
-functions 28765  structured 28715  goto-fallback 50
+functions 23785  structured 23722  goto-fallback 63
 ```
 
 - `partial` means that at least one function in the file failed. That function holds a `--[[ decompile failed: ... ]]` comment with its disassembly.
