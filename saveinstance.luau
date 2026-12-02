@@ -3655,6 +3655,7 @@ end
 --- @field CompressionMode string | boolean -- How to compress (make smaller) the binary file: `"zstd"`, `"lz4"`, or `false` for no compression. `true` means `"zstd"`. The old option `DisableCompression = true` means `false`. ___Default:___ `"zstd"`
 --- @field CompressionLevel number -- Compression level for zstd, from -7 to 22. A higher level makes a smaller file but takes longer. This is ignored for lz4 and when compression is off. ___Default:___ 9
 --- @field FilePath string | false -- File name to save to. You can include a folder. If the name has no extension, the script adds one based on `Binary` and `IsModel`. If you set this, the script overwrites an existing file and ignores `AvoidFileOverwrite`. ___Default:___ false
+--- @field ScriptsFolder string | boolean -- Also write each script to a `.luau` file as soon as it is decompiled, so a crash keeps the scripts written so far. Files mirror the instance tree (`Workspace/Map/Door/Script.luau`); same-name siblings get ` (1)`, ` (2)` suffixes. `true` uses a folder named after the place file plus ` Scripts`. A string is the folder path. Existing files are overwritten. Only scripts sent to the decompiler are written, not ignored or server scripts. Needs `writefile` and `makefolder`. ___Default:___ false
 --- @field SafeMode boolean -- Disconnect the LocalPlayer from the game when saving starts. This turns on `KillAllScripts` and `BoostFPS` unless you set them yourself. **HIGHLY RECOMMENDED.** ___Default:___ false
 --- @field KillAllScripts boolean -- Close or disable other running scripts before saving. `SafeMode` turns this on. Some games stop responding to input after this. That is normal. **HIGHLY RECOMMENDED.** ___Default:___ false
 --- @field BoostFPS boolean -- Turn off 3D rendering while saving, then turn it back on. `SafeMode` turns this on. ___Default:___ false
@@ -3867,6 +3868,7 @@ local function synsaveinstance(...)
 		Anonymous = false,
 		ReadMe = true,
 		FilePath = false,
+		ScriptsFolder = false,
 		AvoidFileOverwrite = true,
 		Object = false,
 		IsModel = false,
@@ -4754,6 +4756,7 @@ local function synsaveinstance(...)
 	end
 
 	local decompileIgnoreMap = {}
+	local DecompiledCount, DecompileTotal = 0, 0
 
 	local DecompileJobless = OPTIONS.DecompileJobless
 	local SourceCache = OPTIONS.SourceCache
@@ -4825,7 +4828,13 @@ local function synsaveinstance(...)
 				-- task.wait() -- TODO Maybe remove?
 			end
 
-			local ok, result = run_with_loading("Decompiling " .. script.Name, true, nil, decomp, script)
+			local ok, result = run_with_loading(
+				"Decompiling " .. DecompiledCount .. "/" .. DecompileTotal .. " " .. script.Name,
+				true,
+				nil,
+				decomp,
+				script
+			)
 			if not result then
 				ok, result = false, "Empty Output"
 			end
@@ -4916,6 +4925,78 @@ local function synsaveinstance(...)
 			return source, assetId
 		end
 	end
+	-- * ScriptsFolder option: write each script to disk as soon as it is decompiled, mirroring the
+	-- * instance hierarchy, so a crash mid-save still keeps every script written so far
+	local writeScriptFile
+	if OPTIONS.ScriptsFolder and writefile and makefolder then
+		local scriptsRoot
+		local folderOf = {} -- instance -> created folder path
+		local takenNames = {} -- folder path -> {[lowercased name] = true}
+
+		local function cleanName(name)
+			name = string.gsub(name, '[<>:"/\\|%?%*%c]', "_")
+			name = string.gsub(name, "[%. ]+$", "") -- ? Windows drops trailing dots/spaces
+			return name == "" and "_" or string.sub(name, 1, 100)
+		end
+
+		-- * Windows paths are case-insensitive, so same-name siblings (any case) get (1), (2), ...
+		local function claimPath(dir, name, ext)
+			local taken = takenNames[dir]
+			if not taken then
+				taken = {}
+				takenNames[dir] = taken
+			end
+			local candidate, n = name, 0
+			while taken[string.lower(candidate .. ext)] do
+				n += 1
+				candidate = name .. " (" .. n .. ")"
+			end
+			taken[string.lower(candidate .. ext)] = true
+			return dir .. "/" .. candidate .. ext
+		end
+
+		local function folderFor(instance)
+			if instance == nil or instance == game then
+				if not scriptsRoot then
+					scriptsRoot = type(OPTIONS.ScriptsFolder) == "string"
+							and (string.gsub(OPTIONS.ScriptsFolder, "[/\\]+$", ""))
+						or (string.gsub(placename, "%.[^%./\\]+$", "") .. " Scripts")
+					makefolder(scriptsRoot)
+				end
+				return scriptsRoot
+			end
+			local path = folderOf[instance]
+			if not path then
+				path = claimPath(folderFor(instance.Parent), cleanName(instance.Name), "")
+				makefolder(path)
+				folderOf[instance] = path
+			end
+			return path
+		end
+
+		local warned
+		writeScriptFile = function(instance, source)
+			local ok, err = pcall(function()
+				writefile(claimPath(folderFor(instance.Parent), cleanName(instance.Name), ".luau"), source)
+			end)
+			if not ok and not warned then
+				warned = true
+				warn("ScriptsFolder: failed to write script file", instance:GetFullName(), err)
+			end
+		end
+	end
+
+	local function isServerScript(instance)
+		local isLocalScript = instance:IsA("LocalScript")
+		return isLocalScript and instance.RunContext == Enum.RunContext.Server
+			or not isLocalScript and instance:IsA("Script") and instance.RunContext ~= Enum.RunContext.Client
+	end
+	-- * Same skip rules as sourceFor; used to pre-count DecompileTotal
+	local function willDecompile(instance)
+		return not decompileIgnoreMap[instance]
+			and not (SourceCache and SourceCache[instance])
+			and not isServerScript(instance)
+	end
 	local function sourceFor(instance, ldIgnoring)
 		if ldIgnoring then
 			return "-- Ignored"
@@ -4961,11 +5042,7 @@ local function synsaveinstance(...)
 			table.insert(RecoveredScripts, instance:GetFullName())
 		end
 
-		local isLocalScript = instance:IsA("LocalScript")
-		if
-			isLocalScript and instance.RunContext == Enum.RunContext.Server
-			or not isLocalScript and instance:IsA("Script") and instance.RunContext ~= Enum.RunContext.Client
-		then
+		if isServerScript(instance) then
 			if recoveredSource then
 				value = recoveredSource
 				recoveredSource = nil -- Emitted as the executable source instead of a comment block
@@ -4973,7 +5050,11 @@ local function synsaveinstance(...)
 				value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save" -- TODO: Could be not just server scripts in the future
 			end
 		else
+			DecompiledCount += 1
 			value = ldecompile(instance)
+			if writeScriptFile then
+				writeScriptFile(instance, value)
+			end
 			if SaveBytecode then
 				local output = SaveBytecode(instance)
 				if output then
@@ -5589,7 +5670,7 @@ local function synsaveinstance(...)
 				local now = os.clock()
 				if now - lastStatus > 1 then
 					lastStatus = now
-					StatusText.Text = "Saving.. Size: " .. get_size_format()
+					StatusText.Text = "Saving.. Size: " .. get_size_format() .. "; Decompiled: " .. DecompiledCount .. "/" .. DecompileTotal
 					yieldFrame()
 				end
 			end
@@ -5855,7 +5936,7 @@ local function synsaveinstance(...)
 			savebuffer_size = 1
 
 			if StatusText then
-				StatusText.Text = "Saving.. Size: " .. get_size_format()
+				StatusText.Text = "Saving.. Size: " .. get_size_format() .. "; Decompiled: " .. DecompiledCount .. "/" .. DecompileTotal
 			end
 
 			yieldFrame()
@@ -6313,6 +6394,12 @@ local function synsaveinstance(...)
 		end
 
 		local ctx = collect(allRoots)
+
+		for instance, entry in ctx.entries do
+			if not entry.propsOnly and isLuaSourceContainer(instance) and willDecompile(instance) then
+				DecompileTotal += 1
+			end
+		end
 
 		-- collect filtered and deduped; recover each extra's surviving roots.
 		for _, extra in pendingExtras do
@@ -7152,7 +7239,13 @@ local function synsaveinstance(...)
 	if StatusText then
 		task.spawn(function()
 			if ok then
-				StatusText.Text = string.format("Saved! Time %.3f seconds; Size %s", elapse_t, get_size_format())
+				StatusText.Text = string.format(
+					"Saved! Time %.3f seconds; Size %s; Decompiled %d/%d",
+					elapse_t,
+					get_size_format(),
+					DecompiledCount,
+					DecompileTotal
+				)
 				StatusText.TextColor3 = Color3.new(0, 1)
 				task.wait(Log10 * 2 + ExtraTime)
 			else
