@@ -66,7 +66,7 @@ def _num(v: float) -> tuple:
 def _prefix(e, ind: int) -> str:
     """Expression used as a call/index base."""
     s, p = _expr(e, ind)
-    if isinstance(e, (Name, Global, Index, Call)):
+    if isinstance(e, (Name, Global, Index, Call, Paren)):
         return s
     return f"({s})"
 
@@ -197,10 +197,16 @@ def _stmt(s, ind: int) -> list:
 
 def emit_block(stmts: list, indent: int = 0) -> str:
     lines = []
-    for s in stmts:
+    for k, s in enumerate(stmts):
+        if isinstance(s, (Return, Break, Continue)) and any(
+                not isinstance(t, (Comment, Label, Goto)) for t in stmts[k + 1:]):
+            # Luau only allows return/break/continue as the last statement of a block
+            t = "\t" * indent
+            lines += [f"{t}do", *_stmt(s, indent + 1), f"{t}end"]
+            continue
         out = [line for line in _stmt(s, indent) if line != ""]
         # a statement starting with "(" would be read as call arguments for the previous line
-        if out and out[0].lstrip("\t").startswith("("):
+        if out and lines and out[0].lstrip("\t").startswith("("):
             out[0] = out[0].replace("(", ";(", 1)
         lines.extend(out)
     return "".join(line + "\n" for line in lines)

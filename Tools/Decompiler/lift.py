@@ -155,6 +155,17 @@ def _multi_def(i: Insn) -> bool:
 _FORGPREPS = ("FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT")
 
 
+def _operand_regs(i: Insn) -> list:
+    """Register operands with repetition, for instructions that can name one register twice."""
+    if i.name in _BIN or i.name == "GETTABLE":
+        return [i.b, i.c]
+    if i.name == "SETTABLE":
+        return [i.a, i.b, i.c]
+    if i.name in _CMP:
+        return [i.a, i.aux]
+    return []
+
+
 def analyze(ctx: FnCtx):
     """Build webs from reaching definitions, classify them and choose names and declaration points."""
     p, g = ctx.proto, ctx.cfg
@@ -254,6 +265,12 @@ def analyze(ctx: FnCtx):
                 w.uses = list(w.all_uses)
     for d in captured:
         webs[find(d)].captured = True
+    for i in p.code:
+        ops = _operand_regs(i)
+        for r in {r for r in ops if ops.count(r) > 1}:
+            ds = uses.get((i.pc, r))
+            if ds:
+                webs[find(next(iter(ds)))].captured = True  # read twice by one instruction: needs a name
     by_pc = {i.pc: i for i in p.code}
     for d in multi:
         webs[find(d)].multi = True
@@ -286,7 +303,9 @@ def analyze(ctx: FnCtx):
         w.temp = (not is_param and not w.captured and not w.multi and len(w.defs) == 1 and len(w.uses) == 1
                   and block_of[w.uses[0][0]] == block_of[dpc] and w.uses[0][0] > dpc
                   and all(pc <= w.uses[0][0] for pc, _ in w.all_uses))
-        if w.temp or not w.uses and not w.multi and not is_param:
+        dead = (not w.uses and not w.multi and not is_param and len(w.defs) == 1
+                and all(block_of[pc] == block_of[dpc] for pc, _ in w.all_uses))
+        if w.temp or dead:
             w.temp = True  # dead values are handled like temporaries
             continue
         if is_param:

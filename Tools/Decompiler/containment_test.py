@@ -31,6 +31,15 @@ class ContainmentTest(unittest.TestCase):
         self.assertIn("print(", text)
         self.assertEqual(stats.failed, 1)
 
+    def test_unreachable_block_is_ignored(self):
+        # pc 2 is dead code after an unconditional jump and reads a register nothing defined
+        code = [insn(0, "LOADN", a=1, d=5), insn(1, "JUMP", d=1), insn(2, "RETURN", a=7, b=2),
+                insn(3, "RETURN", a=1, b=2)]
+        p = reader.Proto(0, maxstack=8, numparams=0, code=code, sizecode=4)
+        text, stats = decompile_module(reader.Module(14, 3, [], [], [p], 0, b"", False))
+        self.assertEqual((stats.failed, stats.fallback), (0, 0), text)
+        self.assertNotIn("decompile failed", text)
+
     def test_irreducible_fallback(self):
         # entry jumps into the middle of a two-block cycle: X (pc 1-2) <-> Y (pc 3-4)
         code = [insn(0, "JUMPIF", a=0, d=2), insn(1, "LOADN", a=1, d=1), insn(2, "JUMP", d=0),

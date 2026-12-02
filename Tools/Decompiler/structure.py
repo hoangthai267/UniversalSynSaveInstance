@@ -87,6 +87,7 @@ class _Structurer:
         self.blocks = blocks
         self.idom, self.ipdom = cfgmod.compute_dominance(blocks)
         self.done = set()
+        self.visits = {}
         self.fallback = False
         self._after_loop = None
         self.backedges = {}  # header -> latches
@@ -144,12 +145,11 @@ class _Structurer:
                 b = self._after_loop
                 continue
             if b in self.done:
-                # small straight-line tails shared by two paths (value chains like `a and b or c`) are duplicated
-                if blk.cond is None and blk.loop is None and len(blk.succs) <= 1 and len(blk.stmts) <= 4:
-                    out.extend(blk.stmts)
-                    b = blk.succs[0] if blk.succs else None
-                    continue
-                raise lift.LiftError(f"block {b} reached twice (unstructured flow)")
+                # a region shared by two paths (value chains like `a or b and c`) is structured again for each path;
+                # only one path runs, so this is safe. Loops are never duplicated.
+                self.visits[b] = self.visits.get(b, 1) + 1
+                if blk.loop is not None or b in self.backedges or self.visits[b] > 4:
+                    raise lift.LiftError(f"block {b} reached twice (unstructured flow)")
             self.done.add(b)
             out.extend(blk.stmts)
             if blk.loop is not None and blk.loop[0] in ("fornprep", "forgprep"):

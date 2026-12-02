@@ -2,8 +2,8 @@ import unittest
 
 from emit import emit_block, emit_expr
 from harness import check_compiles, run_luau
-from nodes import (BinOp, Bool, Call, CallStmt, Function, If, Index, Local, Name, Number, Return, String, Table,
-                   UnOp)
+from nodes import (BinOp, Bool, Call, CallStmt, Function, If, Index, Local, Name, Number, Paren, Return, String, Table,
+                   UnOp, Vararg)
 
 a, b, c = Name("a"), Name("b"), Name("c")
 
@@ -45,6 +45,17 @@ class EmitTest(unittest.TestCase):
     def test_elseif(self):
         s = If(a, [CallStmt(Call(Name("f"), []))], [If(b, [CallStmt(Call(Name("g"), []))], [])])
         self.assertEqual(emit_block([s]), "if a then\n\tf()\nelseif b then\n\tg()\nend\n")
+
+    def test_return_not_last_is_wrapped(self):
+        from nodes import Break, Label
+        out = emit_block([Return([a]), Label("L1"), CallStmt(Call(Name("f"), [])), Break(), CallStmt(Call(b, []))])
+        self.assertEqual(out, "do\n\treturn a\nend\n-- ::L1::\nf()\ndo\n\tbreak\nend\nb()\n")
+        self.assertEqual(emit_block([CallStmt(Call(b, [])), Return([])]), "b()\nreturn\n")
+
+    def test_paren_call_at_block_start_has_no_semicolon(self):
+        stmt = CallStmt(Call(Index(Paren(Vararg()), String(b"f")), []))
+        self.assertEqual(emit_block([stmt]), "(...).f()\n")
+        self.assertEqual(emit_block([CallStmt(Call(Name("g"), [])), stmt]), "g()\n;(...).f()\n")
 
     def test_numbers(self):
         self.assertEqual(emit_expr(Number(3.0)), "3")
