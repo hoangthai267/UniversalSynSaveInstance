@@ -227,6 +227,17 @@ def compute_dominance(blocks: list) -> tuple:
     return idom, ipdom
 
 
+def reachable(g: CFG) -> set:
+    """Ids of blocks reachable from the entry."""
+    seen, stack = set(), [g.entry] if g.blocks else []
+    while stack:
+        b = stack.pop()
+        if b not in seen:
+            seen.add(b)
+            stack.extend(g.blocks[b].succs)
+    return seen
+
+
 def dominates(g: CFG, a: int, b: int) -> bool:
     while True:
         if a == b:

@@ -33,9 +33,10 @@ class ContainmentTest(unittest.TestCase):
 
     def test_unreachable_block_is_ignored(self):
         # pc 2 is dead code after an unconditional jump and reads a register nothing defined
-        code = [insn(0, "LOADN", a=1, d=5), insn(1, "JUMP", d=1), insn(2, "RETURN", a=7, b=2),
-                insn(3, "RETURN", a=1, b=2)]
-        p = reader.Proto(0, maxstack=8, numparams=0, code=code, sizecode=4)
+        # pc 2-4 form a dead chain: pc 2 branches to pc 4, so pc 3 and pc 4 have a (dead) predecessor
+        code = [insn(0, "LOADN", a=1, d=5), insn(1, "JUMP", d=3), insn(2, "JUMPIFNOT", a=7, d=1),
+                insn(3, "LOADN", a=6, d=1), insn(4, "RETURN", a=7, b=2), insn(5, "RETURN", a=1, b=2)]
+        p = reader.Proto(0, maxstack=8, numparams=0, code=code, sizecode=6)
         text, stats = decompile_module(reader.Module(14, 3, [], [], [p], 0, b"", False))
         self.assertEqual((stats.failed, stats.fallback), (0, 0), text)
         self.assertNotIn("decompile failed", text)

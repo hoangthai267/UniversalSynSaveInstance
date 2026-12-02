@@ -290,7 +290,8 @@ def structure_function(ctx, lifted: dict) -> tuple:
 def _goto_fallback(g, blocks: list) -> list:
     """Unstructured flow: every block in pc order behind a label, jumps written as `-- goto` comments."""
     label = {b.id: f"L{b.start}" for b in g.blocks}
-    reachable = [b for b in blocks if b.id == g.entry or b.preds]
+    live = cfgmod.reachable(g)
+    reachable = [b for b in blocks if b.id in live]
     out = []
     for k, b in enumerate(reachable):
         nxt = reachable[k + 1].id if k + 1 < len(reachable) else None

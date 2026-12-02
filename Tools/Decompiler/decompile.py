@@ -56,8 +56,9 @@ def _decompile_proto(m: Module, p: Proto, namer: lift.Namer, upnames: list, stat
         return decompile_proto(m, m.protos[pid], namer, ups, stats)
 
     ctx = lift.FnCtx(m, p, g, namer, upnames, child)
-    # blocks nothing jumps to (dead code after a jump) are skipped
-    lifted = {b.id: lift.lift_block(ctx, b) if (b.preds or b.id == g.entry) else ([], None) for b in g.blocks}
+    # dead code (blocks the entry cannot reach) is skipped
+    live = cfgmod.reachable(g)
+    lifted = {b.id: lift.lift_block(ctx, b) if b.id in live else ([], None) for b in g.blocks}
     body, used_fallback = structure.structure_function(ctx, lifted)
     if used_fallback:
         stats.fallback += 1
