@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import cfg as cfgmod
 import emit
 import lift
+import structure
 from nodes import Function, Return
 from reader import Module, Proto
 
@@ -35,10 +36,12 @@ def decompile_proto(m: Module, p: Proto, namer: lift.Namer, upnames: list, stats
         return decompile_proto(m, m.protos[pid], namer, ups, stats)
 
     ctx = lift.FnCtx(m, p, g, namer, upnames, child)
-    if len(g.blocks) != 1:
-        raise lift.LiftError("multi-block functions are not supported yet")
-    body, _ = lift.lift_block(ctx, g.blocks[0])
-    stats.structured += 1
+    lifted = {b.id: lift.lift_block(ctx, b) for b in g.blocks}
+    body, used_fallback = structure.structure_function(ctx, lifted)
+    if used_fallback:
+        stats.fallback += 1
+    else:
+        stats.structured += 1
     return Function(ctx.params, p.is_vararg, _strip_final_return(body), p.debugname)
 
 

@@ -603,6 +603,8 @@ class _BlockLifter:
             elif n in _CMP:
                 a, b = self.read(i, i.a), self.read(i, i.aux)
                 c = BinOp(_CMP[n], a, b)
+                if c.op in ("<", "<=") and isinstance(a, (Number, String)) and not isinstance(b, (Number, String)):
+                    c = BinOp(">" if c.op == "<" else ">=", b, a)  # the compiler turns `x > 2` into `2 < x`
                 term = UnOp("not", c) if n in ("JUMPIFNOTLE", "JUMPIFNOTLT") else c
             elif n.startswith("JUMPXEQK"):
                 v = self.read(i, i.a)

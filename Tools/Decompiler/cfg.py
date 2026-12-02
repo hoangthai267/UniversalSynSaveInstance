@@ -186,16 +186,7 @@ def build_cfg(p: Proto) -> CFG:
         for s in b.succs:
             blocks[s].preds.append(b.id)
 
-    n = len(blocks)
-    idom = _dominators(n, 0, [b.preds for b in blocks], _rpo(0, lambda x: blocks[x].succs)) if n else {}
-
-    # post-dominators on the reverse graph with virtual exit -1
-    exits = [b.id for b in blocks if not b.succs]
-    rsucc = lambda x: exits if x == -1 else blocks[x].preds  # noqa: E731
-    rpreds = [list(b.succs) + ([-1] if not b.succs else []) for b in blocks]
-    order = _rpo(-1, rsucc)
-    pd = _dominators(n + 1, -1, {**{b.id: rpreds[b.id] for b in blocks}, -1: []}, order) if n else {}
-    ipdom = {b.id: (None if pd.get(b.id, -1) == -1 else pd[b.id]) for b in blocks}
+    idom, ipdom = compute_dominance(blocks)
 
     # liveness
     use, defs = {}, {}
@@ -218,6 +209,22 @@ def build_cfg(p: Proto) -> CFG:
                 live_out[b.id], live_in[b.id] = out, inn
                 changed = True
     return CFG(blocks, 0, idom, ipdom, live_in, live_out)
+
+
+def compute_dominance(blocks: list) -> tuple:
+    """(idom, ipdom) for blocks whose succs/preds are filled in. Block ids must equal list positions."""
+    n = len(blocks)
+    if not n:
+        return {}, {}
+    idom = _dominators(n, 0, [b.preds for b in blocks], _rpo(0, lambda x: blocks[x].succs))
+    # post-dominators on the reverse graph with virtual exit -1
+    exits = [b.id for b in blocks if not b.succs]
+    rsucc = lambda x: exits if x == -1 else blocks[x].preds  # noqa: E731
+    rpreds = {b.id: list(b.succs) + ([-1] if not b.succs else []) for b in blocks}
+    rpreds[-1] = []
+    pd = _dominators(n + 1, -1, rpreds, _rpo(-1, rsucc))
+    ipdom = {b.id: (None if pd.get(b.id, -1) == -1 else pd[b.id]) for b in blocks}
+    return idom, ipdom
 
 
 def dominates(g: CFG, a: int, b: int) -> bool:
