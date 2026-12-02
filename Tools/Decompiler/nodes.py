@@ -79,6 +79,12 @@ class UnOp:
 
 
 @dataclass
+class Paren:
+    """Parenthesized expression; truncates a multi-value call or ... to one value."""
+    x: object
+
+
+@dataclass
 class IfExpr:
     cond: object
     a: object

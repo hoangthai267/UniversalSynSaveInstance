@@ -3,7 +3,7 @@ import math
 import re
 
 from nodes import (Assign, BinOp, Bool, Break, Call, CallStmt, Comment, Continue, Function, GenFor, Global, Goto,
-                   If, IfExpr, Index, Label, Local, LocalFunction, Name, Nil, Number, NumFor, Repeat, Return,
+                   If, IfExpr, Index, Paren, Label, Local, LocalFunction, Name, Nil, Number, NumFor, Repeat, Return,
                    String, Table, UnOp, Vararg, While)
 
 KEYWORDS = set("and break do else elseif end false for function if in local nil not or repeat return then true "
@@ -122,6 +122,8 @@ def _expr(e, ind: int) -> tuple:
         if rp < p or (rp == p and not right_assoc):
             rs = f"({rs})"
         return f"{ls} {e.op} {rs}", p
+    if isinstance(e, Paren):
+        return f"({_expr(e.x, ind)[0]})", _ATOM
     if isinstance(e, IfExpr):
         return f"if {_expr(e.cond, ind)[0]} then {_expr(e.a, ind)[0]} else {_expr(e.b, ind)[0]}", 0
     raise TypeError(f"cannot emit expression {type(e).__name__}")
