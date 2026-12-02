@@ -3,7 +3,8 @@ from dataclasses import dataclass, field
 
 import cfg as cfgmod
 import lift
-from nodes import (Assign, BinOp, Bool, Break, Continue, GenFor, If, Local, Name, Number, NumFor, Repeat, Return,
+from nodes import (Assign, BinOp, Bool, Break, Comment, Continue, GenFor, Goto, If, Label, Local, Name, Number,
+                   NumFor, Repeat, Return,
                    UnOp, While)
 
 _FLIP = {"==": "~=", "~=": "=="}
@@ -278,9 +279,32 @@ def structure_function(ctx, lifted: dict) -> tuple:
         sb.loop = term if is_loop else None
         blocks.append(sb)
     _merge_conditions(blocks)
-    s = _Structurer(blocks)
-    body = s.region(g.entry, frozenset())
-    return simplify(body), s.fallback
+    try:
+        s = _Structurer(blocks)
+        body = s.region(g.entry, frozenset())
+        return simplify(body), s.fallback
+    except lift.LiftError:
+        return _goto_fallback(g, blocks), True
+
+
+def _goto_fallback(g, blocks: list) -> list:
+    """Unstructured flow: every block in pc order behind a label, jumps written as `-- goto` comments."""
+    label = {b.id: f"L{b.start}" for b in g.blocks}
+    reachable = [b for b in blocks if b.id == g.entry or b.preds]
+    out = []
+    for k, b in enumerate(reachable):
+        nxt = reachable[k + 1].id if k + 1 < len(reachable) else None
+        out.append(Label(label[b.id]))
+        out.extend(b.stmts)
+        if b.loop is not None:
+            out.append(Comment(f"loop control: {b.loop[0]}"))
+        if b.cond is not None and len(b.succs) == 2:
+            out.append(If(b.cond, [Goto(label[b.succs[1]])], []))
+            if b.succs[0] != nxt:
+                out.append(Goto(label[b.succs[0]]))
+        elif b.succs and b.succs[-1] != nxt:
+            out.append(Goto(label[b.succs[-1]]))
+    return out
 
 
 # ---- peephole clean-ups on the statement tree

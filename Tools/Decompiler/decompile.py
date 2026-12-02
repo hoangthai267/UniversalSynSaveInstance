@@ -2,12 +2,18 @@
 from collections import Counter
 from dataclasses import dataclass, field
 
+import sys
+
 import cfg as cfgmod
+import disasm
 import emit
 import lift
 import structure
-from nodes import Function, Return
+from nodes import Comment, Function, Return
 from reader import Module, Proto
+
+# ponytail: raised limit for deeply nested source; convert recursive passes to explicit stacks if the corpus hits it
+sys.setrecursionlimit(10000)
 
 
 @dataclass
@@ -26,8 +32,22 @@ def _strip_final_return(body: list) -> list:
 
 
 def decompile_proto(m: Module, p: Proto, namer: lift.Namer, upnames: list, stats: Stats | None = None) -> Function:
+    """Decompile one proto. Never raises: a failure becomes a function whose body is a comment with the disassembly."""
     stats = stats if stats is not None else Stats()
     stats.functions += 1
+    for i in p.code:
+        if i.name.startswith("<?op"):
+            stats.unknown_ops[i.op] += 1
+    try:
+        return _decompile_proto(m, p, namer, upnames, stats)
+    except Exception as e:  # noqa: BLE001 - contain any failure to this function
+        stats.failed += 1
+        params = [namer.fresh("a") for _ in range(p.numparams)]
+        text = f"decompile failed: {type(e).__name__}: {e}\n{disasm.disasm_proto(m, p)}"
+        return Function(params, p.is_vararg, [Comment(text)], p.debugname)
+
+
+def _decompile_proto(m: Module, p: Proto, namer: lift.Namer, upnames: list, stats: Stats) -> Function:
     if p.error:
         raise lift.LiftError(f"proto {p.id} unreadable: {p.error}")
     g = cfgmod.build_cfg(p)
