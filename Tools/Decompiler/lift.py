@@ -59,6 +59,7 @@ class Web:
     all_uses: list = field(default_factory=list)
     captured: bool = False
     multi: bool = False
+    loopvar: bool = False  # declared by a for statement
     temp: bool = False
     name: str | None = None
     decl_pc: int | None = None  # declare with `local` at this def
@@ -148,7 +149,10 @@ class FnCtx:
 
 
 def _multi_def(i: Insn) -> bool:
-    return len(cfgmod.regs_written(i)) > 1 and i.name not in ("NAMECALL", "NAMECALLUDATA")
+    return i.name in ("CALL", "CALLFB", "GETVARARGS") and len(cfgmod.regs_written(i)) > 1
+
+
+_FORGPREPS = ("FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT")
 
 
 def analyze(ctx: FnCtx):
@@ -250,8 +254,20 @@ def analyze(ctx: FnCtx):
                 w.uses = list(w.all_uses)
     for d in captured:
         webs[find(d)].captured = True
+    by_pc = {i.pc: i for i in p.code}
     for d in multi:
         webs[find(d)].multi = True
+    # `for k, v in pairs(t)`: the iterator call's results feed only the FORGPREP, so they stay inline
+    for i in p.code:
+        if _multi_def(i) and i.name != "GETVARARGS":
+            ws = [webs[find((i.pc, r))] for r in cfgmod.regs_written(i)]
+            if all(len(w.defs) == 1 and len(w.all_uses) == 1 and by_pc[w.all_uses[0][0]].name in _FORGPREPS
+                   for w in ws) and len({w.all_uses[0][0] for w in ws}) == 1:
+                for w in ws:
+                    w.multi = False
+    for d in list(parent):
+        if d[0] >= 0 and by_pc[d[0]].name in ("FORNPREP", "FORNLOOP", "FORGLOOP"):
+            webs[find(d)].loopvar = True
 
     def point_dominates(a_pc, b_pc):
         if a_pc == -1:
@@ -277,6 +293,8 @@ def analyze(ctx: FnCtx):
             w.name = ctx.params[next(r for pc, r in w.defs if pc == -1)]
             continue
         w.name = _pick_name(ctx, w)
+        if w.loopvar:
+            continue
         first = w.defs[0][0]
         others = [pc for pc, _ in w.defs[1:]] + [pc for pc, _ in w.all_uses]
         if all(point_dominates(first, q) and q != first for q in others):
@@ -615,8 +633,25 @@ class _BlockLifter:
                 else:
                     kv = const_expr(ctx.module, p, i.aux & 0xFFFFFF)
                 term = BinOp("~=" if i.aux >> 31 else "==", v, kv)
-            elif n in ("FORNPREP", "FORNLOOP", "FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT", "FORGLOOP"):
-                term = ("loop", i)
+            elif n == "FORNPREP":
+                start, limit, step = self.read(i, i.a + 2), self.read(i, i.a), self.read(i, i.a + 1)
+                w = ctx.def_web.get((i.pc, i.a + 2))
+                var = w.name if w is not None and w.name else "_"
+                term = ("fornprep", var, start, limit, step)
+            elif n == "FORNLOOP":
+                term = ("fornloop",)
+            elif n in _FORGPREPS:
+                iters = [self.read(i, r) for r in range(i.a, i.a + 3)]
+                iters = [e for e in iters if e is not None]
+                while len(iters) > 1 and isinstance(iters[-1], Nil):
+                    iters.pop()
+                term = ("forgprep", iters)
+            elif n == "FORGLOOP":
+                names = []
+                for r in range(i.a + 3, i.a + 3 + (i.aux & 0xFF)):
+                    w = ctx.def_web.get((i.pc, r))
+                    names.append(w.name if w is not None and w.name else "_")
+                term = ("forgloop", names)
             else:
                 raise LiftError(f"unsupported opcode {n} at pc {i.pc}")
         # values that stay pending at block end are dead; keep their side effects
@@ -645,6 +680,13 @@ class _BlockLifter:
 
     def write_multi(self, i: Insn, start: int, count: int, e):
         ws = [self.ctx.def_web[(i.pc, r)] for r in range(start, start + count)]
+        if all(w.temp for w in ws):
+            kind, deps = classify(e, self.upset)
+            self.seq += 1
+            self.pend[start] = Pend(e, kind, deps, self.seq)
+            for r in range(start + 1, start + count):
+                self.pend[r] = Pend(None, "pure", set(), self.seq)
+            return
         names = [w.name or self.ctx.namer.fresh("v") for w in ws]
         for w, nm in zip(ws, names):
             w.name = nm

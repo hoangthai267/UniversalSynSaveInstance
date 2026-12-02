@@ -23,7 +23,10 @@ def _run(args: list, src: str) -> subprocess.CompletedProcess:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(src)
-        return subprocess.run(args + [name], capture_output=True)
+        try:
+            return subprocess.run(args + [name], capture_output=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(args, 124, b"", b"timed out after 20s")
     finally:
         os.unlink(name)
 

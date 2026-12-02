@@ -73,8 +73,8 @@ def regs_read(i: Insn, top: int | None = None) -> set:
         return {a, b}
     if n in ("NAMECALL", "NAMECALLUDATA"):
         return {b}
-    if n in ("FORNPREP", "FORNLOOP", "FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT", "FORGLOOP"):
-        return _rng(a, 3)
+    if n in ("FORNPREP", "FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT"):
+        return _rng(a, 3)  # FORNLOOP/FORGLOOP only touch the loop's hidden state
     if n == "CAPTURE":
         return {b} if a in (0, 1) else set()
     return set()
@@ -93,7 +93,7 @@ def regs_written(i: Insn) -> set:
     if n == "FORNPREP" or n == "FORNLOOP":
         return {a + 2}
     if n == "FORGLOOP":
-        return _rng(a + 2, 1 + (i.aux & 0xFF))
+        return _rng(a + 3, i.aux & 0xFF)
     return set()
 
 

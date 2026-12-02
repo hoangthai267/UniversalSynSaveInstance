@@ -3,7 +3,8 @@ from dataclasses import dataclass, field
 
 import cfg as cfgmod
 import lift
-from nodes import Assign, BinOp, Bool, If, Local, Name, Return, UnOp
+from nodes import (Assign, BinOp, Bool, Break, Continue, GenFor, If, Local, Name, Number, NumFor, Repeat, Return,
+                   UnOp, While)
 
 _FLIP = {"==": "~=", "~=": "=="}
 _BOOLISH = {"==", "~=", "<", "<=", ">", ">="}
@@ -16,6 +17,7 @@ class SBlock:
     cond: object  # condition for taking succs[1], or None
     succs: list = field(default_factory=list)
     preds: list = field(default_factory=list)
+    loop: tuple | None = None  # ("fornprep", var, start, limit, step), ("forgprep", iters), ...
 
 
 def _nots(e) -> int:
@@ -43,12 +45,12 @@ def _merge_conditions(blocks: list) -> None:
     while changed:
         changed = False
         for x in blocks:
-            if x.cond is None or len(x.succs) != 2:
+            if x.cond is None or x.loop is not None or len(x.succs) != 2:
                 continue
             xf, xt = x.succs
             for y_id, y_is_taken in ((xf, False), (xt, True)):
                 y = blocks[y_id]
-                if y is x or y.cond is None or y.stmts or len(y.preds) != 1 or len(y.succs) != 2:
+                if y is x or y.cond is None or y.stmts or y.loop is not None or len(y.preds) != 1 or len(y.succs) != 2:
                     continue
                 yf, yt = y.succs
                 cx, cy = x.cond, y.cond
@@ -73,41 +75,102 @@ def _merge_conditions(blocks: list) -> None:
                 break
 
 
+@dataclass
+class Loop:
+    cont: int | None  # block a `continue` jumps to
+    exit: int | None  # block a `break` jumps to
+
+
 class _Structurer:
     def __init__(self, blocks: list):
         self.blocks = blocks
         self.idom, self.ipdom = cfgmod.compute_dominance(blocks)
         self.done = set()
         self.fallback = False
+        self._after_loop = None
+        self.backedges = {}  # header -> latches
+        for b in blocks:
+            for t in b.succs:
+                if self._dom(t, b.id):
+                    self.backedges.setdefault(t, []).append(b.id)
 
-    def region(self, entry, stops: frozenset) -> list:
+    def _dom(self, a: int, b: int) -> bool:
+        while True:
+            if a == b:
+                return True
+            nb = self.idom.get(b)
+            if nb is None or nb == b:
+                return False
+            b = nb
+
+    def _loop_body(self, header: int) -> set:
+        body, stack = {header}, list(self.backedges.get(header, []))
+        while stack:
+            x = stack.pop()
+            if x not in body:
+                body.add(x)
+                stack.extend(self.blocks[x].preds)
+        return body
+
+    def region(self, entry, stops: frozenset, end=None, loop=None, tail=None, skip_loop_at=None) -> list:
+        """Statements for blocks from entry until `end` (natural exit) or another stop.
+
+        Reaching loop.exit emits `break`, reaching loop.cont emits `continue` (unless that is `end`).
+        `tail` is a block whose statements are appended when reached, ending the region (loop latches)."""
         out = []
         b = entry
-        while b is not None and b not in stops:
+        first = True
+        while b is not None:
+            at_header = first and b == skip_loop_at
+            first = False
+            if b == end and not at_header:
+                break
+            if b == tail:
+                self.done.add(b)
+                out.extend(self.blocks[b].stmts)
+                break
+            if loop is not None and b == loop.exit:
+                out.append(Break())
+                break
+            if loop is not None and b == loop.cont and not at_header:
+                out.append(Continue())
+                break
+            if b in stops and not at_header:
+                break
             blk = self.blocks[b]
+            if b in self.backedges and b != skip_loop_at and b not in self.done:
+                out.extend(self.loop(b, stops))
+                b = self._after_loop
+                continue
             if b in self.done:
                 # small straight-line tails shared by two paths (value chains like `a and b or c`) are duplicated
-                if blk.cond is None and len(blk.succs) <= 1 and len(blk.stmts) <= 4:
+                if blk.cond is None and blk.loop is None and len(blk.succs) <= 1 and len(blk.stmts) <= 4:
                     out.extend(blk.stmts)
                     b = blk.succs[0] if blk.succs else None
                     continue
                 raise lift.LiftError(f"block {b} reached twice (unstructured flow)")
             self.done.add(b)
             out.extend(blk.stmts)
+            if blk.loop is not None and blk.loop[0] in ("fornprep", "forgprep"):
+                out.append(self.for_loop(blk, stops))
+                b = self._after_loop
+                continue
             succs = list(dict.fromkeys(blk.succs))
             if blk.cond is not None and len(succs) == 2:
                 f, t = blk.succs
                 join = self.ipdom.get(b)
-                inner = stops | ({join} if join is not None else set())
-                then_part = self.region(f, inner) if f != join else []
-                else_part = self.region(t, inner) if t != join else []
+                if join is not None and join != end and not self._dom(b, join):
+                    join = end  # the paths meet outside this region: every arm leaves or reaches `end`
+                inner = stops | ({end} if end is not None else set())
+                then_part = self.region(f, inner, join, loop) if f != join else []
+                else_part = self.region(t, inner, join, loop) if t != join else []
                 if not then_part and else_part:
                     then_part, else_part, cond = else_part, [], blk.cond
                 else:
                     cond = negate(blk.cond)
-                if (else_part and then_part and isinstance(then_part[-1], Return)
+                if (else_part and then_part and isinstance(then_part[-1], (Return, Break, Continue))
                         and not (len(else_part) == 1 and isinstance(else_part[0], If))):
-                    out.append(If(cond, then_part, []))  # guard clause: no else needed after a return
+                    out.append(If(cond, then_part, []))  # guard clause: no else needed after a jump out
                     out.extend(else_part)
                 else:
                     out.append(If(cond, then_part, else_part))
@@ -118,17 +181,102 @@ class _Structurer:
                 b = None
         return out
 
+    def for_loop(self, blk, stops: frozenset):
+        kind = blk.loop[0]
+        if kind == "fornprep":
+            _, var, start, limit, step = blk.loop
+            body_start, exit_ = blk.succs[0], blk.succs[1]
+            latch = next((p for p in self.blocks[body_start].preds
+                          if self.blocks[p].loop and self.blocks[p].loop[0] == "fornloop"), None)
+            if latch is None:
+                raise lift.LiftError(f"FORNPREP in block {blk.id} has no FORNLOOP")
+            body = self.region(body_start, stops | {exit_}, None, Loop(latch, exit_), tail=latch,
+                               skip_loop_at=body_start)
+            self._after_loop = exit_
+            step = None if isinstance(step, Number) and step.v == 1 else step
+            return NumFor(var, start, limit, step, _strip_continue(body))
+        _, iters = blk.loop
+        latch = blk.succs[0]
+        lb = self.blocks[latch]
+        if not lb.loop or lb.loop[0] != "forgloop":
+            raise lift.LiftError(f"FORGPREP in block {blk.id} does not jump to FORGLOOP")
+        exit_, body_start = lb.succs[0], lb.succs[1]
+        self.done.add(latch)
+        body = self.region(body_start, stops | {exit_}, latch, Loop(latch, exit_))
+        self._after_loop = exit_
+        return GenFor(lb.loop[1], iters, _strip_continue(body))
 
-def structure_function(ctx: "lift.FnCtx", lifted: dict) -> tuple:
+    def loop(self, h: int, stops: frozenset) -> list:
+        """while / repeat loop whose header is h."""
+        body_set = self._loop_body(h)
+        exits = sorted({s for x in body_set for s in self.blocks[x].succs if s not in body_set})
+        hb = self.blocks[h]
+        latches = self.backedges[h]
+        # while: the header tests and leaves the loop
+        if hb.cond is not None and not hb.stmts and hb.loop is None:
+            f, t = hb.succs
+            if (f in body_set) != (t in body_set):
+                stay, exit_ = (f, t) if f in body_set else (t, f)
+                cond = hb.cond if stay == t else negate(hb.cond)
+                self.done.add(h)
+                body = self.region(stay, stops | {exit_}, h, Loop(h, exit_))
+                self._after_loop = exit_
+                return [While(cond, _strip_continue(body))]
+        # repeat ... until: a single latch tests and leaves the loop
+        if len(latches) == 1:
+            p = self.blocks[latches[0]]
+            if (p.cond is None and p.loop is None and not p.stmts and len(p.preds) == 1 and p.id != h
+                    and self.blocks[p.preds[0]].cond is not None):
+                q = self.blocks[p.preds[0]]  # `until c` tests in q, then an unconditional JUMPBACK in p
+                if p.id in q.succs and len(set(q.succs)) == 2:
+                    exit_ = q.succs[0] if q.succs[1] == p.id else q.succs[1]
+                    if exit_ not in body_set:
+                        until = q.cond if q.succs[1] == exit_ else negate(q.cond)
+                        self.done.add(p.id)
+                        body = self.region(h, stops | {exit_}, None, Loop(q.id, exit_), tail=q.id, skip_loop_at=h)
+                        self._after_loop = exit_
+                        return [Repeat(_strip_continue(body), until)]
+            if p.cond is not None and p.loop is None and h in p.succs and len(set(p.succs)) == 2:
+                f, t = p.succs
+                exit_ = t if f == h else f
+                if exit_ not in body_set:
+                    until = p.cond if t == exit_ else negate(p.cond)
+                    body = self.region(h, stops | {exit_}, None, Loop(p.id, exit_), tail=p.id, skip_loop_at=h)
+                    self._after_loop = exit_
+                    return [Repeat(_strip_continue(body), until)]
+        # while true with breaks
+        exit_ = exits[0] if len(exits) == 1 else None
+        if len(exits) > 1:
+            exit_ = self.ipdom.get(h)
+            if exit_ in body_set:
+                exit_ = None
+        body = self.region(h, stops | ({exit_} if exit_ is not None else set()), h, Loop(h, exit_),
+                           skip_loop_at=h)
+        self._after_loop = exit_
+        return [While(Bool(True), _strip_continue(body))]
+
+
+def _strip_continue(body: list) -> list:
+    """A `continue` as the last statement of a loop body does nothing."""
+    while body and isinstance(body[-1], Continue):
+        body = body[:-1]
+    if body and isinstance(body[-1], If):
+        last = body[-1]
+        last.then, last.orelse = _strip_continue(last.then), _strip_continue(last.orelse)
+    return body
+
+
+def structure_function(ctx, lifted: dict) -> tuple:
     """Return (body statements, used_fallback)."""
     g = ctx.cfg
     blocks = []
     for blk in g.blocks:
         stmts, term = lifted[blk.id]
-        if isinstance(term, tuple):
-            raise lift.LiftError("loops are not supported yet")
-        cond = term if len(blk.succs) == 2 else None
-        blocks.append(SBlock(blk.id, list(stmts), cond, list(blk.succs), list(blk.preds)))
+        is_loop = isinstance(term, tuple)
+        cond = term if len(blk.succs) == 2 and not is_loop else None
+        sb = SBlock(blk.id, list(stmts), cond, list(blk.succs), list(blk.preds))
+        sb.loop = term if is_loop else None
+        blocks.append(sb)
     _merge_conditions(blocks)
     s = _Structurer(blocks)
     body = s.region(g.entry, frozenset())
