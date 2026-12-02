@@ -74,10 +74,19 @@ def plan(entries: list) -> dict:
     return out
 
 
+SERVICES = {"Workspace", "ReplicatedStorage", "ReplicatedFirst", "StarterPlayer", "StarterGui", "StarterPack",
+            "Players", "Lighting", "SoundService", "Teams", "TestService", "Chat", "TextChatService",
+            "ServerScriptService", "ServerStorage", "LocalizationService", "MaterialService"}
+
+
 def project(name: str, entries: list) -> dict:
-    """A minimal default.project.json mapping each top-level service to its folder."""
+    """A minimal default.project.json mapping each top-level service to its folder.
+
+    Roots that are not services (a character or other instance outside the DataModel tree) keep their folder
+    but are left out of the project, since Rojo cannot place them."""
     tree = {"$className": "DataModel"}
     for _, path, _ in entries:
         svc = path[0]
-        tree.setdefault(svc, {"$className": svc, "$path": safe(svc)})
+        if svc in SERVICES:
+            tree.setdefault(svc, {"$className": svc, "$path": safe(svc)})
     return {"name": name, "tree": tree}

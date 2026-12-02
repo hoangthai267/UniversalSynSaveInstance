@@ -84,6 +84,7 @@ class CliTest(unittest.TestCase):
             ("0004_d.luauc", ["Workspace", "Door", "Script"], "Script"),
             ("0005_e.luauc", ["Workspace", "Door", "Script"], "Script"),  # same-name sibling
             ("0006_f.luauc", ["ReplicatedStorage", "_Index", "pkg_1.2.0", "a:b?"], "ModuleScript"),
+            ("0007_g.luauc", ["SomePlayer", "Animate"], "LocalScript"),  # a character outside any service
         ]
         with open(src / "_manifest.jsonl", "w", encoding="utf-8") as f:
             for name, path, cls in entries:
@@ -101,13 +102,14 @@ class CliTest(unittest.TestCase):
             "ReplicatedStorage/Shared/Util/Child.luau",
             "ReplicatedStorage/Shared/Util/init.luau",
             "ReplicatedStorage/_Index/pkg_1.2.0/a_b_.luau",
+            "SomePlayer/Animate.client.luau",
             "StarterPlayer/StarterPlayerScripts/Main.client.luau",
             "Workspace/Door/Script (2).server.luau",
             "Workspace/Door/Script.server.luau",
         ])
         head = (out / "ReplicatedStorage/Shared/Util/init.luau").read_text(encoding="utf-8").splitlines()[:2]
         self.assertEqual(head, ["-- source: 0001_a.luauc", "-- instance: ReplicatedStorage.Shared.Util (ModuleScript)"])
-        self.assertIn("files 6  ok 6", text)
+        self.assertIn("files 7  ok 7", text)
 
     def test_rojo_project_file(self):
         import json
