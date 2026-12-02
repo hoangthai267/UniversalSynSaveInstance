@@ -138,7 +138,7 @@ class _Structurer:
                 out.append(Break())
                 break
             if loop is not None and b == loop.alt:
-                out += [Assign([Name(loop.flag)], [Bool(True)]), Break()]
+                out += ([Assign([Name(loop.flag)], [Bool(True)])] if loop.flag else []) + [Break()]
                 break
             if loop is not None and b == loop.cont and not at_header:
                 out.append(Continue())
@@ -154,7 +154,8 @@ class _Structurer:
                 # a region shared by two paths (value chains like `a or b and c`) is structured again for each path;
                 # only one path runs, so this is safe. Loops are never duplicated.
                 self.visits[b] = self.visits.get(b, 1) + 1
-                if blk.loop is not None or b in self.backedges or self.visits[b] > 4:
+                tiny_exit = not blk.succs and len(blk.stmts) <= 2  # a shared `return`: copying it costs a line
+                if blk.loop is not None or b in self.backedges or (self.visits[b] > 4 and not tiny_exit):
                     raise lift.LiftError(f"block {b} reached twice (unstructured flow)")
             self.done.add(b)
             out.extend(blk.stmts)
@@ -223,13 +224,14 @@ class _Structurer:
         statements (e.g. `found = nil`) and then falls into the block the break jumps to."""
         e = self.blocks[lp.exit] if lp.exit is not None else None
         if (self.namer is None or e is None or e.cond is not None or e.loop is not None or len(e.succs) != 1
-                or not e.stmts or lp.exit in self.done):
+                or lp.exit in self.done):
             return lp
         target = e.succs[0]
         body = self._loop_body(header)
         if target in body or not self._breaks_to(body, header, lp.exit, target):
             return lp
-        return Loop(lp.cont, lp.exit, target, self.namer.fresh("broke"))
+        # with nothing to skip, jumping to the target is a plain break
+        return Loop(lp.cont, lp.exit, target, self.namer.fresh("broke") if e.stmts else None)
 
     def _breaks_to(self, body: set, header: int, exit_: int, target: int) -> bool:
         """Does a path leave the loop body and reach target without passing the normal exit?"""
@@ -250,6 +252,8 @@ class _Structurer:
         e = self.blocks[lp.exit]
         self.done.add(lp.exit)
         self._after_loop = lp.alt
+        if lp.flag is None:
+            return stmt
         return [Local([lp.flag], [Bool(False)]), stmt, If(UnOp("not", Name(lp.flag)), list(e.stmts), [])]
 
     def loop(self, h: int, stops: frozenset) -> list:
