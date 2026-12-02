@@ -25,12 +25,14 @@ Reason: Many tools fail miserably at providing good user experience when it come
 
 `Tools/Decompiler` turns dumped Luau bytecode into readable source on your PC, with no decompiler service needed. It needs Python 3.13 or later and nothing else.
 
-**1. Dump the bytecode in game.** Run this in your executor. It writes one `.luauc` file per client script to `workspace/BytecodeDump/`.
+**1. Dump the bytecode in game.** Run this in your executor. It writes one `.luauc` file per client script to `workspace/BytecodeDump/`, plus `_manifest.jsonl`, which records each script's place in the game tree and its class.
 
 ```lua
 local folder = "BytecodeDump"
+local HttpService = game:GetService("HttpService")
 makefolder(folder)
 writefile(folder .. "/_progress.txt", "")
+writefile(folder .. "/_manifest.jsonl", "")
 
 local skip = { CoreGui = true, CorePackages = true, CoreScripts = true }
 local seen, n, dup, fail, i = {}, 0, 0, 0, 0
@@ -49,7 +51,15 @@ for _, s in ipairs(game:GetDescendants()) do
 			else
 				seen[bc] = true
 				n += 1
-				writefile(("%s/%04d_%s.luauc"):format(folder, n, full:gsub("[^%w%._%-]", "_"):sub(1, 150)), bc)
+				local file = ("%04d_%s.luauc"):format(n, full:gsub("[^%w%._%-]", "_"):sub(1, 150))
+				writefile(folder .. "/" .. file, bc)
+				local path, x = {}, s
+				while x and x ~= game do
+					table.insert(path, 1, x.Name)
+					x = x.Parent
+				end
+				appendfile(folder .. "/_manifest.jsonl",
+					HttpService:JSONEncode({ file = file, path = path, class = s.ClassName }) .. "\n")
 			end
 		else
 			fail += 1
@@ -69,9 +79,27 @@ python Tools/Decompiler/cli.py BytecodeDump
 
 The output goes to `BytecodeDump_decompiled/`, with one `.luau` file per script and a `_summary.txt`. A run over about 2400 scripts takes about 25 seconds. More options:
 
+- `--layout rojo`: write each script at its place in the game tree, in Rojo's file naming, plus a `default.project.json` (details below)
 - `-o <folder>`: choose the output folder
 - `--only "*Controller*"`: decompile only the scripts whose names match
 - `--disasm`: also write the readable bytecode next to each script
+
+**Rojo layout.** `--layout rojo` turns the flat list into the game's tree:
+
+```
+python Tools/Decompiler/cli.py BytecodeDump --layout rojo
+```
+
+```
+BytecodeDump_decompiled/
+  default.project.json
+  ReplicatedStorage/Shared/Util/init.luau        -- ModuleScript with child scripts
+  ReplicatedStorage/Shared/Util/Child.luau
+  StarterPlayer/StarterPlayerScripts/Main.client.luau
+  Workspace/Door/Script.server.luau
+```
+
+File paths match `require` paths, which makes the code easier to navigate, for you, for AI agents, and for tools like luau-lsp. This needs the `_manifest.jsonl` from the dump script above. Dumps made with an older dump script work only with the default flat layout.
 
 You can also pass a single `.luauc` file, a base64 file, or a `decompile_requests.txt` log of decompile requests.
 

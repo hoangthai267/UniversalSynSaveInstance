@@ -72,6 +72,61 @@ class CliTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in out.iterdir() if p.name != "_summary.txt"),
                          ["x_calls.disasm.txt", "x_calls.luau"])
 
+    def _rojo_dump(self):
+        """A dump folder with a manifest: path segments and class for each file."""
+        import json
+        src = self.dir / "BytecodeDump"
+        src.mkdir()
+        entries = [
+            ("0001_a.luauc", ["ReplicatedStorage", "Shared", "Util"], "ModuleScript"),
+            ("0002_b.luauc", ["ReplicatedStorage", "Shared", "Util", "Child"], "ModuleScript"),
+            ("0003_c.luauc", ["StarterPlayer", "StarterPlayerScripts", "Main"], "LocalScript"),
+            ("0004_d.luauc", ["Workspace", "Door", "Script"], "Script"),
+            ("0005_e.luauc", ["Workspace", "Door", "Script"], "Script"),  # same-name sibling
+            ("0006_f.luauc", ["ReplicatedStorage", "_Index", "pkg_1.2.0", "a:b?"], "ModuleScript"),
+        ]
+        with open(src / "_manifest.jsonl", "w", encoding="utf-8") as f:
+            for name, path, cls in entries:
+                (src / name).write_bytes(compile_luau(f"return '{name}'"))
+                f.write(json.dumps({"file": name, "path": path, "class": cls}) + "\n")
+        return src
+
+    def test_rojo_layout(self):
+        src = self._rojo_dump()
+        out = self.dir / "out"
+        code, text = run([str(src), "-o", str(out), "--layout", "rojo"])
+        self.assertEqual(code, 0)
+        files = sorted(p.relative_to(out).as_posix() for p in out.rglob("*.luau"))
+        self.assertEqual(files, [
+            "ReplicatedStorage/Shared/Util/Child.luau",
+            "ReplicatedStorage/Shared/Util/init.luau",
+            "ReplicatedStorage/_Index/pkg_1.2.0/a_b_.luau",
+            "StarterPlayer/StarterPlayerScripts/Main.client.luau",
+            "Workspace/Door/Script (2).server.luau",
+            "Workspace/Door/Script.server.luau",
+        ])
+        head = (out / "ReplicatedStorage/Shared/Util/init.luau").read_text(encoding="utf-8").splitlines()[:2]
+        self.assertEqual(head, ["-- source: 0001_a.luauc", "-- instance: ReplicatedStorage.Shared.Util (ModuleScript)"])
+        self.assertIn("files 6  ok 6", text)
+
+    def test_rojo_project_file(self):
+        import json
+        out = self.dir / "out"
+        run([str(self._rojo_dump()), "-o", str(out), "--layout", "rojo"])
+        proj = json.loads((out / "default.project.json").read_text(encoding="utf-8"))
+        self.assertEqual(proj["name"], "BytecodeDump")
+        self.assertEqual(proj["tree"]["$className"], "DataModel")
+        self.assertEqual(proj["tree"]["ReplicatedStorage"], {"$className": "ReplicatedStorage", "$path": "ReplicatedStorage"})
+        self.assertEqual(sorted(k for k in proj["tree"] if not k.startswith("$")),
+                         ["ReplicatedStorage", "StarterPlayer", "Workspace"])
+
+    def test_rojo_needs_manifest(self):
+        src = self.dir / "in"
+        src.mkdir()
+        (src / "x.luauc").write_bytes(compile_luau("print(1)"))
+        code, _ = run([str(src), "--layout", "rojo"])
+        self.assertEqual(code, 2)
+
     def test_missing_input(self):
         code, _ = run([str(self.dir / "nope")])
         self.assertEqual(code, 2)

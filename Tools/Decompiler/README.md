@@ -26,6 +26,22 @@ functions 23785  structured 23722  goto-fallback 63
 - `failed` means the file could not be read. For example, a version-0 blob holds a compile error message and no code.
 - `goto-fallback` counts functions with control flow the tool could not structure. Those functions show their blocks with `-- ::Lnn::` and `-- goto Lnn` comments, so they do not run as written.
 
+### Rojo layout
+
+`--layout rojo` writes each script at its place in the instance tree instead of one flat folder. It reads `_manifest.jsonl` from the dump folder. The dump script in the repo's main README writes that file. Each line of it describes one script:
+
+```json
+{"file": "0001_x.luauc", "path": ["ReplicatedStorage", "Shared", "Util"], "class": "ModuleScript"}
+```
+
+- `LocalScript` becomes `Name.client.luau`, `Script` becomes `Name.server.luau`, and `ModuleScript` becomes `Name.luau`.
+- A script with child scripts becomes the folder `Name/` with `init.luau` (or `init.client.luau` / `init.server.luau`) inside.
+- Other instances on the path (Folders, ScreenGuis and so on) become plain folders.
+- Siblings with the same name get ` (2)`, ` (3)`, and so on. Characters Windows does not allow in file names become `_`.
+- Each file's header records the full instance path and class (`-- instance: ReplicatedStorage.Shared.Util (ModuleScript)`).
+- `default.project.json` maps each top-level service to its folder, so Rojo and luau-lsp can resolve `require` paths.
+- A `.luauc` file that the manifest does not list goes to `_unmapped/`.
+
 To dump bytecode from a game, run `getscriptbytecode` in an executor and write each script to `BytecodeDump/<n>_<FullName>.luauc`. `BytecodeDump/` and `*_decompiled/` are gitignored because they hold game code.
 
 ## Tests
