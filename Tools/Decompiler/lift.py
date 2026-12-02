@@ -58,6 +58,7 @@ class Web:
     uses: list = field(default_factory=list)  # (pc, reg), without table-constructor stores
     all_uses: list = field(default_factory=list)
     captured: bool = False
+    byref: bool = False  # captured by reference by a closure
     multi: bool = False
     loopvar: bool = False  # declared by a for statement
     temp: bool = False
@@ -72,6 +73,7 @@ class Pend:
     kind: str  # "pure", "mem" or "effect"
     deps: set
     seq: int
+    flushed: bool = False  # already turned into a local by flush()
 
 
 def walk(e):
@@ -93,18 +95,27 @@ def walk(e):
                 stack += [k, v]
 
 
-def classify(e, upnames: set) -> tuple:
+def classify(e, mutable: set) -> tuple:
+    """("pure" | "mem" | "effect", names read). `mutable` holds names a call can change: upvalues and locals
+    captured by reference. "mem" values must not move past a call or store; "effect" values must keep call order."""
     kind, deps = "pure", set()
     for x in walk(e):
         if isinstance(x, Call):
             kind = "effect"
-        elif isinstance(x, (Index, Global)) and kind == "pure":
-            kind = "mem"
+        elif isinstance(x, (Index, Global)) or (isinstance(x, UnOp) and x.op == "#"):
+            kind = "mem" if kind == "pure" else kind
         elif isinstance(x, Name):
             deps.add(x.id)
-            if x.id in upnames and kind == "pure":
+            if x.id in mutable and kind == "pure":
                 kind = "mem"
+        elif isinstance(x, Function):
+            deps.update(x.upvals)  # a closure refers to the variables it captures
     return kind, deps
+
+
+def side_effecting(e) -> bool:
+    """Evaluating e can run code: a call, or an index that may hit __index."""
+    return any(isinstance(x, (Call, Index)) for x in walk(e))
 
 
 def const_expr(m: Module, p: Proto, idx: int):
@@ -153,6 +164,35 @@ def _multi_def(i: Insn) -> bool:
 
 
 _FORGPREPS = ("FORGPREP", "FORGPREP_INEXT", "FORGPREP_NEXT")
+
+
+def _defs_while_captured(g, cap: Insn, r: int, rin: dict) -> list:
+    """Definitions of register r on any path from a CAPTURE REF until the upvalue is closed, plus every
+    definition reaching a block on such a path (an open upvalue's register is never reused for another local)."""
+    pos = {}
+    for b in g.blocks:
+        for k, i in enumerate(b.insns):
+            pos[i.pc] = (b.id, k)
+    found, seen = [], set()
+    stack = [pos[cap.pc]]
+    while stack:
+        bid, k = stack.pop()
+        insns = g.blocks[bid].insns
+        stop = False
+        for i in insns[k + 1:] if (bid, k) == pos[cap.pc] else insns[k:]:
+            if i.name == "CLOSEUPVALS" and i.a <= r:
+                stop = True
+                break
+            if r in cfgmod.regs_written(i):
+                found.append((i.pc, r))
+        if stop:
+            continue
+        for s in g.blocks[bid].succs:
+            if s not in seen:
+                seen.add(s)
+                stack.append((s, 0))
+                found.extend(d for d in rin.get(s, {}).get(r, ()) if d[0] >= 0)
+    return found
 
 
 def _operand_regs(i: Insn) -> list:
@@ -216,7 +256,7 @@ def analyze(ctx: FnCtx):
 
     uses = {}  # use (pc, reg) -> set of defs
     ctor = set()  # uses that store into a table (do not count against inlining a table constructor)
-    captured, multi = set(), set()
+    captured, multi, byref = set(), set(), set()
     for b in g.blocks:
         cur = {r: set(ds) for r, ds in rin[b.id].items()}
         top = None
@@ -235,6 +275,11 @@ def analyze(ctx: FnCtx):
                     union(first, d)
                 if i.name == "CAPTURE":
                     captured.add(first)
+                    if i.a == 1:  # captured by reference: later writes are visible to the closure
+                        for d in _defs_while_captured(g, i, r, rin):
+                            parent.setdefault(d, d)
+                            union(first, d)
+                        byref.add(first)
             top = i.a if cfgmod.is_multret_producer(i) else top
             for r in cfgmod.regs_written(i):
                 cur[r] = {(i.pc, r)}
@@ -265,6 +310,8 @@ def analyze(ctx: FnCtx):
                 w.uses = list(w.all_uses)
     for d in captured:
         webs[find(d)].captured = True
+    for d in byref:
+        webs[find(d)].byref = True
     for i in p.code:
         ops = _operand_regs(i)
         for r in {r for r in ops if ops.count(r) > 1}:
@@ -394,7 +441,7 @@ class _BlockLifter:
         self.out = []
         self.pend: dict = {}
         self.seq = 0
-        self.upset = set(ctx.upnames)
+        self.upset = set(ctx.upnames) | {w.name for w in ctx.webs if w.byref and w.name}
         self.open = {}  # reg (temporary) or name (variable) -> Table constructor still open for folding
         self.multret = None  # expression producing multiple values, consumed by the next B=0 form
 
@@ -417,11 +464,11 @@ class _BlockLifter:
         newest = max(self.pend[r].seq for r in victims)
         for r, pd in sorted(self.pend.items(), key=lambda kv: kv[1].seq):
             if r in victims or (pd.seq < newest and pd.kind != "pure"):
-                if isinstance(pd.expr, Name):
+                if pd.flushed or pd.expr is None:
                     continue
                 name = self.ctx.namer.fresh("v")
                 self.out.append(Local([name], [pd.expr]))
-                self.pend[r] = Pend(Name(name), "pure", {name}, pd.seq)
+                self.pend[r] = Pend(Name(name), "pure", {name}, pd.seq, flushed=True)
         self.open.clear()
 
     def read(self, i: Insn, r: int):
@@ -444,7 +491,7 @@ class _BlockLifter:
             if r in self.pend:  # overwritten before use: dead value
                 self.drop(r)
             if not w.uses and not w.all_uses:
-                if kind == "effect":
+                if side_effecting(e):
                     self.emit(CallStmt(e) if isinstance(e, Call) else Local(["_"], [e]))
                 return
             self.seq += 1
@@ -466,7 +513,7 @@ class _BlockLifter:
 
     def drop(self, r: int):
         pd = self.pend.pop(r)
-        if pd.kind == "effect":
+        if pd.expr is not None and side_effecting(pd.expr):
             self.emit(CallStmt(pd.expr) if isinstance(pd.expr, Call) else Local(["_"], [pd.expr]))
 
     def take_range(self, i: Insn, start: int, count: int) -> list:
@@ -483,6 +530,21 @@ class _BlockLifter:
         self.multret = None
         return vals
 
+    def keep_order(self, i: Insn, call: Insn | None):
+        """Before i uses pending impure values, materialize older impure values it does not use, so reads and
+        calls still run in their original order."""
+        top = self.multret[0] if self.multret else None
+        regs = cfgmod.regs_read(i, top) | (cfgmod.regs_read(call, top) if call is not None else set())
+        used = [pd.seq for r, pd in self.pend.items() if r in regs and pd.kind != "pure"]
+        if not used:
+            return
+        newest = max(used)
+        older = {r for r, pd in self.pend.items()
+                 if r not in regs and pd.kind != "pure" and pd.seq < newest and pd.expr is not None
+                 and not (self.multret and self.multret[0] == r)}
+        if older:
+            self.flush(older)
+
     def table_ref(self, i: Insn, treg: int):
         """The table operand of a store. A temporary table keeps its pending value; it is not consumed."""
         w = self.ctx.use_web.get((i.pc, treg))
@@ -492,7 +554,7 @@ class _BlockLifter:
             return Name(w.name)
         if treg not in self.pend:
             raise LiftError(f"temporary table R{treg} at pc {i.pc} has no pending value")
-        if not isinstance(self.pend[treg].expr, Name):
+        if not self.pend[treg].flushed:
             self.flush({treg})
         return self.pend[treg].expr
 
@@ -517,9 +579,16 @@ class _BlockLifter:
         kind_v, deps_v = classify(val, self.upset)
         if kind_k != "pure" or (isinstance(ident, str) and ident in (deps_k | deps_v)):
             return False
-        if kind_v != "pure" and any(pd.kind != "pure" and r != treg for r, pd in self.pend.items()):
+        # a pending read of this table (or anything impure) would see the store too early
+        if any(r != treg and (pd.kind != "pure" or (isinstance(ident, str) and ident in pd.deps))
+               for r, pd in self.pend.items()):
             return False
-        if isinstance(key, Number) and key.v == len(table.array) + 1:
+        if any(k == key for k, _ in table.hash):
+            return False  # a second store to the same key is a separate statement
+        to_array = isinstance(key, Number) and key.v == len(table.array) + 1
+        if kind_v != "pure" and to_array and any(classify(v, self.upset)[0] != "pure" for _, v in table.hash):
+            return False  # array items print before hash items: keep side effects in order
+        if to_array:
             table.array.append(Paren(val) if isinstance(val, (Call, Vararg)) else val)
         else:
             table.hash.append((key, val))
@@ -542,6 +611,7 @@ class _BlockLifter:
                 if n.startswith("<?op"):
                     raise LiftError(f"unknown opcode {i.op} at pc {i.pc}")
                 continue
+            self.keep_order(i, code[k] if n in ("NAMECALL", "NAMECALLUDATA") and k < len(code) else None)
             if n == "LOADNIL":
                 self.write(i, i.a, Nil())
             elif n == "LOADB":
@@ -602,7 +672,9 @@ class _BlockLifter:
             elif n == "SETLIST":
                 vals = self.take_range(i, i.b, i.c - 1)
                 held = self.open_table(i, i.a)
-                if held and len(held[1].array) + 1 == i.aux:
+                impure_hash = held and any(classify(v, self.upset)[0] != "pure" for _, v in held[1].hash)
+                impure_vals = any(classify(v, self.upset)[0] != "pure" for v in vals)
+                if held and len(held[1].array) + 1 == i.aux and not (impure_hash and impure_vals):
                     ident, table = held
                     table.array.extend(vals)
                     if isinstance(ident, int):
@@ -655,7 +727,11 @@ class _BlockLifter:
                 child = _child_id(p, i)
                 if child is None or ctx.decompile_child is None:
                     raise LiftError(f"closure at pc {i.pc} has no child proto")
+                w = ctx.def_web.get((i.pc, i.a))
+                if w is not None and w.temp and not w.uses and not w.all_uses:
+                    continue  # an unused closure (left over after inlining) creates nothing visible
                 fn = ctx.decompile_child(child, ups)
+                fn.upvals = list(ups)
                 self.write(i, i.a, fn)
             elif n == "RETURN":
                 vals = self.take_range(i, i.a, i.b - 1 if i.b else -1)

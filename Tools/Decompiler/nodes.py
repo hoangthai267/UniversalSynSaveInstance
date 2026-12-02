@@ -57,6 +57,7 @@ class Function:
     vararg: bool
     body: list
     name: str | None = None
+    upvals: list = field(default_factory=list)  # outer names the closure captures
 
 
 @dataclass

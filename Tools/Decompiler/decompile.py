@@ -23,6 +23,7 @@ class Stats:
     fallback: int = 0
     failed: int = 0
     unknown_ops: Counter = field(default_factory=Counter)
+    closures: dict = field(default_factory=dict)  # (proto id, upvalue names) -> Function, decompiled once
 
 
 def _strip_final_return(body: list) -> list:
@@ -53,7 +54,10 @@ def _decompile_proto(m: Module, p: Proto, namer: lift.Namer, upnames: list, stat
     g = cfgmod.build_cfg(p)
 
     def child(pid: int, ups: list) -> Function:
-        return decompile_proto(m, m.protos[pid], namer, ups, stats)
+        key = (pid, tuple(ups))
+        if key not in stats.closures:
+            stats.closures[key] = decompile_proto(m, m.protos[pid], namer, ups, stats)
+        return stats.closures[key]
 
     ctx = lift.FnCtx(m, p, g, namer, upnames, child)
     # dead code (blocks the entry cannot reach) is skipped

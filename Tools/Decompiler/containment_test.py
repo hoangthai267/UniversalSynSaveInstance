@@ -24,6 +24,16 @@ class ContainmentTest(unittest.TestCase):
         deep += "local r = d" + "()" * 50 + "\nprint(r, n2())\n"
         roundtrip(self, chain + nest + deep, 1, 1)
 
+    def test_deep_closures_optimized_are_fast(self):
+        # at -O2 every level inlines and keeps DUPCLOSUREs of the levels below; each child is decompiled once
+        import time
+        n = 50  # local function g49() local function g48() ... return g48() end ... (reviewer's probe shape)
+        src = "local function outer() " + "".join(f"local function g{k}() " for k in range(n - 1, -1, -1))
+        src += "return 1 end " + "".join(f"return g{k}() end " for k in range(n)) + "print(outer())\n"
+        t0 = time.perf_counter()
+        roundtrip(self, src, 2, 0)
+        self.assertLess(time.perf_counter() - t0, 20)
+
     def test_failed_proto_contained(self):
         m = reader.read_module(corrupt_module(compile_luau(SRC)))
         text, stats = decompile_module(m)
