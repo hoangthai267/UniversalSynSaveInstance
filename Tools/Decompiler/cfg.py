@@ -211,6 +211,16 @@ def build_cfg(p: Proto) -> CFG:
     return CFG(blocks, 0, idom, ipdom, live_in, live_out)
 
 
+def _idom_dominates(idom: dict, a: int, b: int) -> bool:
+    while True:
+        if a == b:
+            return True
+        nb = idom.get(b)
+        if nb is None or nb == b:
+            return False
+        b = nb
+
+
 def compute_dominance(blocks: list) -> tuple:
     """(idom, ipdom) for blocks whose succs/preds are filled in. Block ids must equal list positions."""
     n = len(blocks)
@@ -219,8 +229,20 @@ def compute_dominance(blocks: list) -> tuple:
     idom = _dominators(n, 0, [b.preds for b in blocks], _rpo(0, lambda x: blocks[x].succs))
     # post-dominators on the reverse graph with virtual exit -1
     exits = [b.id for b in blocks if not b.succs]
+    # a loop with no way out (`while true do ... end` without break) never reaches an exit; its latches act as
+    # exits, so the code inside it still gets post-dominators (join points)
+    reach, stack = set(exits), list(exits)
+    while stack:
+        for pr in blocks[stack.pop()].preds:
+            if pr not in reach:
+                reach.add(pr)
+                stack.append(pr)
+    for b in blocks:
+        if b.id in idom and b.id not in reach and any(_idom_dominates(idom, t, b.id) for t in b.succs):
+            exits.append(b.id)
+    extra = set(exits) - {b.id for b in blocks if not b.succs}
     rsucc = lambda x: exits if x == -1 else blocks[x].preds  # noqa: E731
-    rpreds = {b.id: list(b.succs) + ([-1] if not b.succs else []) for b in blocks}
+    rpreds = {b.id: list(b.succs) + ([-1] if not b.succs or b.id in extra else []) for b in blocks}
     rpreds[-1] = []
     pd = _dominators(n + 1, -1, rpreds, _rpo(-1, rsucc))
     ipdom = {b.id: (None if pd.get(b.id, -1) == -1 else pd[b.id]) for b in blocks}

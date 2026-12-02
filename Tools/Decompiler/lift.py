@@ -294,6 +294,7 @@ def analyze(ctx: FnCtx):
             return a_pc < b_pc
         return cfgmod.dominates(g, ba, bb)
 
+    loops = _natural_loops(g)
     ctx.params = [ctx.namer.fresh("a") for _ in range(p.numparams)]
     for w in webs.values():
         w.defs.sort()
@@ -320,7 +321,7 @@ def analyze(ctx: FnCtx):
             w.decl_pc = first
         else:
             blocks = {block_of[pc] for pc, _ in w.defs} | {block_of[pc] for pc, _ in w.all_uses}
-            w.decl_block = _common_dominator(g, blocks)
+            w.decl_block = _outside_loops(g, _common_dominator(g, blocks), blocks, loops)
     ctx.webs = list(webs.values())
 
 
@@ -337,6 +338,31 @@ def _pick_name(ctx: FnCtx, w: Web) -> str:
         if dn and dn.isidentifier():
             return ctx.namer.named(dn)
     return ctx.namer.fresh("v")
+
+
+def _natural_loops(g) -> list:
+    """(header, body block ids) for every back edge target."""
+    out = []
+    for h in {t for b in g.blocks for t in b.succs if cfgmod.dominates(g, t, b.id)}:
+        body, stack = {h}, [b.id for b in g.blocks if h in b.succs and cfgmod.dominates(g, h, b.id)]
+        while stack:
+            x = stack.pop()
+            if x not in body:
+                body.add(x)
+                stack.extend(g.blocks[x].preds)
+        out.append((h, body))
+    return out
+
+
+def _outside_loops(g, decl: int, blocks: set, loops: list) -> int:
+    """Move a declaration block out of every loop that does not hold all of the variable's blocks."""
+    changed = True
+    while changed:
+        changed = False
+        for h, body in loops:
+            if decl in body and not blocks <= body and g.idom.get(h, h) != h:
+                decl, changed = g.idom[h], True
+    return decl
 
 
 def _common_dominator(g, blocks: set) -> int:

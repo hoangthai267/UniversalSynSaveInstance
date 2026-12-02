@@ -80,11 +80,14 @@ def _merge_conditions(blocks: list) -> None:
 class Loop:
     cont: int | None  # block a `continue` jumps to
     exit: int | None  # block a `break` jumps to
+    alt: int | None = None  # block a break jumps to past the normal-exit code (see _alt_exit)
+    flag: str | None = None  # local set to true before such a break
 
 
 class _Structurer:
-    def __init__(self, blocks: list):
+    def __init__(self, blocks: list, namer=None):
         self.blocks = blocks
+        self.namer = namer
         self.idom, self.ipdom = cfgmod.compute_dominance(blocks)
         self.done = set()
         self.visits = {}
@@ -134,6 +137,9 @@ class _Structurer:
             if loop is not None and b == loop.exit:
                 out.append(Break())
                 break
+            if loop is not None and b == loop.alt:
+                out += [Assign([Name(loop.flag)], [Bool(True)]), Break()]
+                break
             if loop is not None and b == loop.cont and not at_header:
                 out.append(Continue())
                 break
@@ -153,7 +159,8 @@ class _Structurer:
             self.done.add(b)
             out.extend(blk.stmts)
             if blk.loop is not None and blk.loop[0] in ("fornprep", "forgprep"):
-                out.append(self.for_loop(blk, stops))
+                res = self.for_loop(blk, stops)
+                out.extend(res if isinstance(res, list) else [res])
                 b = self._after_loop
                 continue
             succs = list(dict.fromkeys(blk.succs))
@@ -191,11 +198,12 @@ class _Structurer:
                           if self.blocks[p].loop and self.blocks[p].loop[0] == "fornloop"), None)
             if latch is None:
                 raise lift.LiftError(f"FORNPREP in block {blk.id} has no FORNLOOP")
-            body = self.region(body_start, stops | {exit_}, None, Loop(latch, exit_), tail=latch,
-                               skip_loop_at=body_start)
+            lp = self._alt_exit(Loop(latch, exit_), body_start)
+            body = self.region(body_start, stops | {exit_} | ({lp.alt} if lp.alt is not None else set()), None, lp,
+                               tail=latch, skip_loop_at=body_start)
             self._after_loop = exit_
             step = None if isinstance(step, Number) and step.v == 1 else step
-            return NumFor(var, start, limit, step, _strip_continue(body))
+            return self._wrap_alt(lp, NumFor(var, start, limit, step, _strip_continue(body)))
         _, iters = blk.loop
         latch = blk.succs[0]
         lb = self.blocks[latch]
@@ -203,9 +211,46 @@ class _Structurer:
             raise lift.LiftError(f"FORGPREP in block {blk.id} does not jump to FORGLOOP")
         exit_, body_start = lb.succs[0], lb.succs[1]
         self.done.add(latch)
-        body = self.region(body_start, stops | {exit_}, latch, Loop(latch, exit_))
+        lp = self._alt_exit(Loop(latch, exit_), latch)
+        body = self.region(body_start, stops | {exit_} | ({lp.alt} if lp.alt is not None else set()), latch, lp)
         self._after_loop = exit_
-        return GenFor(lb.loop[1], iters, _strip_continue(body))
+        return self._wrap_alt(lp, GenFor(lb.loop[1], iters, _strip_continue(body)))
+
+    def _alt_exit(self, lp: "Loop", header: int) -> "Loop":
+        """Find a break that jumps past the loop's normal-exit code.
+
+        The compiler emits this when an inlined function returns from inside a loop: the normal exit runs some
+        statements (e.g. `found = nil`) and then falls into the block the break jumps to."""
+        e = self.blocks[lp.exit] if lp.exit is not None else None
+        if (self.namer is None or e is None or e.cond is not None or e.loop is not None or len(e.succs) != 1
+                or not e.stmts or lp.exit in self.done):
+            return lp
+        target = e.succs[0]
+        body = self._loop_body(header)
+        if target in body or not self._breaks_to(body, header, lp.exit, target):
+            return lp
+        return Loop(lp.cont, lp.exit, target, self.namer.fresh("broke"))
+
+    def _breaks_to(self, body: set, header: int, exit_: int, target: int) -> bool:
+        """Does a path leave the loop body and reach target without passing the normal exit?"""
+        seen, stack = set(), [s for x in body for s in self.blocks[x].succs if s not in body and s != exit_]
+        while stack:
+            y = stack.pop()
+            if y == target:
+                return True
+            if y in seen or y == exit_ or not self._dom(header, y):
+                continue
+            seen.add(y)
+            stack.extend(self.blocks[y].succs)
+        return False
+
+    def _wrap_alt(self, lp: "Loop", stmt) -> list | object:
+        if lp.alt is None:
+            return stmt
+        e = self.blocks[lp.exit]
+        self.done.add(lp.exit)
+        self._after_loop = lp.alt
+        return [Local([lp.flag], [Bool(False)]), stmt, If(UnOp("not", Name(lp.flag)), list(e.stmts), [])]
 
     def loop(self, h: int, stops: frozenset) -> list:
         """while / repeat loop whose header is h."""
@@ -280,7 +325,7 @@ def structure_function(ctx, lifted: dict) -> tuple:
         blocks.append(sb)
     _merge_conditions(blocks)
     try:
-        s = _Structurer(blocks)
+        s = _Structurer(blocks, ctx.namer)
         body = s.region(g.entry, frozenset())
         return simplify(body), s.fallback
     except lift.LiftError:
