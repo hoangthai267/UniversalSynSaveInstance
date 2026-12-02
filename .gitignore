@@ -5,3 +5,8 @@ build
 docs
 tempCodeRunnerFile.*
 test*.*
+# Luau decompiler: game data and downloaded tools
+BytecodeDump/
+decompile_requests.txt
+*_decompiled/
+Tools/Decompiler/bin/
