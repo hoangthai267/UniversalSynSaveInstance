@@ -34,14 +34,13 @@ makefolder(folder)
 writefile(folder .. "/_progress.txt", "")
 writefile(folder .. "/_manifest.jsonl", "")
 
-local skip = { CoreGui = true, CorePackages = true, CoreScripts = true }
-local seen, n, dup, fail, i = {}, 0, 0, 0, 0
+-- Workspace is skipped because big maps crash the walk. Remove it from this list
+-- to also dump scripts in Workspace (characters, tools, map scripts).
+local skip = { CoreGui = true, CorePackages = true, CoreScripts = true, Workspace = true }
+local seen, n, dup, fail, visited = {}, 0, 0, 0, 0
 
-for _, s in ipairs(game:GetDescendants()) do
-	local root = s:FindFirstAncestorWhichIsA("ServiceProvider") and s:GetFullName():match("^[^%.]+")
-	if not skip[root] and (s:IsA("LocalScript") or s:IsA("ModuleScript") or (s:IsA("Script") and s.RunContext == Enum.RunContext.Client)) then
-		i += 1
-		if i % 20 == 0 then task.wait() end
+local function dump(s)
+	if s:IsA("LocalScript") or s:IsA("ModuleScript") or (s:IsA("Script") and s.RunContext == Enum.RunContext.Client) then
 		local full = s:GetFullName()
 		appendfile(folder .. "/_progress.txt", full .. "\n")
 		local ok, bc = pcall(getscriptbytecode, s)
@@ -66,10 +65,30 @@ for _, s in ipairs(game:GetDescendants()) do
 		end
 	end
 end
+
+-- Walk one service at a time with our own stack instead of game:GetDescendants(),
+-- which builds one huge list of every instance and can crash big games.
+for _, service in ipairs(game:GetChildren()) do
+	if not skip[service.Name] then
+		local stack = { service }
+		while #stack > 0 do
+			local inst = table.remove(stack)
+			visited += 1
+			if visited % 500 == 0 then task.wait() end
+			if not pcall(dump, inst) then fail += 1 end
+			local ok, children = pcall(inst.GetChildren, inst)
+			if ok then
+				for _, child in ipairs(children) do
+					table.insert(stack, child)
+				end
+			end
+		end
+	end
+end
 print(("[BytecodeDump] unique=%d duplicates=%d failed=%d"):format(n, dup, fail))
 ```
 
-If the game crashes during the dump, the last line of `_progress.txt` names the script that caused it. Skip that script and run the dump again.
+The script walks the game one service at a time and pauses every 500 instances, so it never holds a list of every instance in memory. If the game still crashes during the dump, the last line of `_progress.txt` names the script that caused it. Skip that script and run the dump again.
 
 **2. Decompile on your PC.** Copy the `BytecodeDump` folder next to this repo, then run:
 
